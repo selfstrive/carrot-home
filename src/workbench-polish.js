@@ -2,7 +2,7 @@
  * optional title surface that never changes header measurements. */
 function carrotWorkbenchCore() {
   // Schedule owns subscription refresh: rebuilding it here could fetch ICS.
-  const dataKinds=['tasks','recent','bookmarks','favorites','stats','search','heatmap'];
+  const dataKinds=['tasks','recent','bookmarks','favorites','stats','search','heatmap','daily-kanban'];
   const titleMode=settings=>['auto','always','none'].includes(settings?.headerReadability)?settings.headerReadability:'none';
   const protectTitle=(settings,background)=>titleMode(settings)==='always'||titleMode(settings)==='auto'&&background?.layout!=='banner'&&background?.kind!=='none'&&Number(background?.opacity??1)>0&&(background?.kind==='default'||!!background?.value);
   return {dataKinds,titleMode,protectTitle};

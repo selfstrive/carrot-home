@@ -22,7 +22,7 @@ const runtimeModules = [
     'src/sticky-notes-core.js', 'src/sticky-notes-ui.js', 'src/focus-moment.js',
     'src/top-area.js', 'src/top-area-settings.js', 'src/backup-reliability.js',
     'src/workbench-polish.js', 'src/dashboard-shortcuts.js', 'src/tooltip-policy.js',
-    'src/perf-interactions.js'
+    'src/perf-interactions.js', 'src/cards-daily-kanban.js'
 ];
 const runtime = runtimeModules.map(name => read(name).trimEnd()).concat(bootstrap).join('\r\n\r\n');
 if (process.argv.includes('--check')) assert.equal(read('main.js'), runtime, 'Run the build before committing');

@@ -1156,7 +1156,13 @@ if(cfg.kanbanCollapsed?.includes(oldKey)){cfg.kanbanCollapsed=cfg.kanbanCollapse
 /* Carrot Home owns its release notes. Keep per-device acknowledgement outside
  * data.json so merely loading a new plugin version cannot rewrite layouts. */
 ;(()=>{
-const HhCarrotReleaseNotes=[{version:"2.3.0",date:"2026-12-12",markdown:`### 渲染与交互性能优化
+const HhCarrotReleaseNotes=[{version:"2.4.0",date:"2026-12-12",markdown:`### 每日任务看板
+
+- 新增「每日任务」看板卡：读取 \`禅道看板/data\` 中由 \`export_daily_tasks.py\` 导出的每日任务 JSON，按项目编码分列，列头显示任务条数与工时合计。
+- 任务卡显示仓库与 commit 短哈希；点击可查看「内容 / 提交 / 改动」，并直接打开当天源文件。
+- 默认显示今天，支持前一天／后一天、日期选择与「最近有记录」跳转；没有记录的日期显示「无记录」。
+- 卡片只读：不写入笔记或任何数据，导出文件缺失时只显示空状态。
+`},{version:"2.3.0",date:"2026-12-12",markdown:`### 渲染与交互性能优化
 
 - 仪表盘增量渲染：卡片列表与外观未变时不再重建 484 个元素，render 44.6 ms → **9.9 ms**（可在控制台执行 \`window.__carrotIncrementalRender=false\` 回退到旧路径）
 - 命令表缓存：一次渲染里的 \`listCommands\` 调用 3 次 / 22.2 ms → **0 次**
@@ -3234,7 +3240,7 @@ function carrotBackupReliabilityCore({kinds, defaults = {}}) {
     expect(value[key], 'number', `${path}.${key}`);
     if (!Number.isFinite(value[key]) || value[key] < min || value[key] > max) fail(`${path}.${key} 超出可用范围`);
   }
-  const configObjects = ['reading','clock','tasks','calendar','schedule','stats','savedSearch','heatmap','calculator','rss','slideshow','jira','dataview','datacore','git','leafView','secondView','weather','pet','templater'];
+  const configObjects = ['reading','clock','tasks','calendar','schedule','stats','savedSearch','heatmap','calculator','rss','slideshow','jira','dataview','datacore','git','leafView','secondView','weather','pet','templater','dailyKanban'];
   function validateConfig(card, path) {
     for (const key of configObjects) if (own(card, key)) expect(card[key], 'object', `${path}.${key}`);
     for (const key of ['links','commands']) if (own(card, key)) {
@@ -3265,6 +3271,14 @@ function carrotBackupReliabilityCore({kinds, defaults = {}}) {
       numeric(card.weather.place, 'lon', `${path}.weather.place`, -180, 180);
     }
     if (card.pet) fields(card.pet, {species:'string',name:'string'}, `${path}.pet`);
+    if (card.dailyKanban) {
+      const cfg = card.dailyKanban, p = `${path}.dailyKanban`;
+      // null means "follow today"; a pinned value must be a real calendar day.
+      if (own(cfg, 'date') && cfg.date !== null) {
+        expect(cfg.date, 'string', `${p}.date`);
+        if (cfg.date && !/^\d{4}-\d{2}-\d{2}$/.test(cfg.date)) fail(`${p}.date 需要使用 YYYY-MM-DD 或留空`);
+      }
+    }
   }
   function card(value, index = 0, path = `卡片 ${index + 1}`) {
     expect(value, 'object', path);
@@ -3584,7 +3598,7 @@ function carrotBackupReliabilityCore({kinds, defaults = {}}) {
  * optional title surface that never changes header measurements. */
 function carrotWorkbenchCore() {
   // Schedule owns subscription refresh: rebuilding it here could fetch ICS.
-  const dataKinds=['tasks','recent','bookmarks','favorites','stats','search','heatmap'];
+  const dataKinds=['tasks','recent','bookmarks','favorites','stats','search','heatmap','daily-kanban'];
   const titleMode=settings=>['auto','always','none'].includes(settings?.headerReadability)?settings.headerReadability:'none';
   const protectTitle=(settings,background)=>titleMode(settings)==='always'||titleMode(settings)==='auto'&&background?.layout!=='banner'&&background?.kind!=='none'&&Number(background?.opacity??1)>0&&(background?.kind==='default'||!!background?.value);
   return {dataKinds,titleMode,protectTitle};
@@ -4167,11 +4181,408 @@ function carrotHomeBindTooltips(root) {
   try{if(doc.body)doc.body.dataset.carrotPerfInteractions='1';}catch(e){}
 })();
 
+/* Daily "禅道看板" card. The sibling export_daily_tasks.py writes one JSON
+ * document per day under 禅道看板/data/, plus an index.json of days that have
+ * records. This module only reads those files: a missing file is a normal
+ * state, not an error, and every DOM node is created without markup strings.
+ * The card reuses the Tasks card's kanban classes so both look identical. */
+var carrotDailyKanbanDataDir = '禅道看板/data/';
+var carrotDailyKanbanSourceDir = '禅道看板/源文件/';
+
+function carrotDailyKanbanObsidian() {
+  return require('obsidian');
+}
+function carrotDailyKanbanPad(value) {
+  return value < 10 ? `0${value}` : String(value);
+}
+function carrotDailyKanbanFormatDate(date) {
+  return `${date.getFullYear()}-${carrotDailyKanbanPad(date.getMonth() + 1)}-${carrotDailyKanbanPad(date.getDate())}`;
+}
+function carrotDailyKanbanToday() {
+  return carrotDailyKanbanFormatDate(new Date());
+}
+function carrotDailyKanbanParseDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? '').trim());
+  if (!match) return null;
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  if (!Number.isFinite(date.getTime()) || date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return carrotDailyKanbanFormatDate(date);
+}
+function carrotDailyKanbanShiftDate(value, days) {
+  const parsed = carrotDailyKanbanParseDate(value);
+  if (!parsed) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(parsed);
+  return carrotDailyKanbanFormatDate(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + days));
+}
+function carrotDailyKanbanMonthDay(value) {
+  return String(value ?? '').slice(5);
+}
+function carrotDailyKanbanHours(value) {
+  if (value == null || value === '') return '—';
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '—';
+  return `${Math.round(number * 100) / 100}h`;
+}
+/* The export writes the raw hash (8 chars today, sometimes 7) and joins several
+ * commits from one task with single spaces. Show the value as exported instead
+ * of truncating it: slicing to 7 hid the last character of every real hash.
+ * Several hashes collapse to the first one plus a "+N" counter. */
+function carrotDailyKanbanCommitText(value) {
+  const parts = String(value ?? '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '';
+  return parts.length > 1 ? `${parts[0]} +${parts.length - 1}` : parts[0];
+}
+function carrotDailyKanbanShortError(error) {
+  let text = String(error && error.message ? error.message : error ?? '').replace(/^Error:\s*/, '').replace(/\s+/g, ' ').trim();
+  if (!text) text = '未知错误';
+  return text.length > 120 ? `${text.slice(0, 117)}…` : text;
+}
+async function carrotDailyKanbanReadJson(app, path) {
+  let text;
+  try {
+    text = await app.vault.adapter.read(path);
+  } catch {
+    // A day without data is the normal state, including a brand-new vault.
+    return {missing: true};
+  }
+  try {
+    return {data: JSON.parse(text)};
+  } catch (error) {
+    return {failed: {path, reason: carrotDailyKanbanShortError(error)}};
+  }
+}
+function carrotDailyKanbanShouldRedraw(change) {
+  const path = change && ((change.file && change.file.path) || change.oldPath || '');
+  return typeof path === 'string' && path.indexOf('禅道看板/') === 0;
+}
+function carrotDailyKanbanCount(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : fallback;
+}
+function carrotDailyKanbanGroupTasks(day) {
+  const tasks = Array.isArray(day && day.tasks) ? day.tasks.filter(task => task && typeof task === 'object') : [];
+  const columns = Array.isArray(day && day.columns) ? day.columns.filter(column => column && typeof column === 'object') : [];
+  const groups = new Map();
+  const ordered = [];
+  const ensure = (key, label, source) => {
+    if (groups.has(key)) return groups.get(key);
+    const group = {key, label, source, tasks: []};
+    groups.set(key, group);
+    ordered.push(group);
+    return group;
+  };
+  // The exported columns array is the authoritative order; never re-sort it.
+  for (const column of columns) {
+    const key = String(column.key ?? column.label ?? '');
+    ensure(key, String(column.label ?? column.key ?? key), column);
+  }
+  for (const task of tasks) {
+    const key = String(task.bucket ?? task.code ?? '');
+    ensure(key, key, null).tasks.push(task);
+  }
+  return ordered.map(group => {
+    const source = group.source;
+    const taskHours = group.tasks.reduce((total, task) => total + (Number.isFinite(Number(task.hours)) ? Number(task.hours) : 0), 0);
+    // Prefer the exported per-column totals; they remain right even when a task
+    // has no hours recorded. Derived columns fall back to their own tasks.
+    return {
+      key: group.key,
+      label: group.label,
+      source: group.source,
+      tasks: group.tasks,
+      count: source ? carrotDailyKanbanCount(source.tasks, group.tasks.length) : group.tasks.length,
+      hours: source ? carrotDailyKanbanCount(source.hours, taskHours) : taskHours
+    };
+  });
+}
+function carrotDailyKanbanCreateEmpty(parent, message) {
+  const {setIcon} = carrotDailyKanbanObsidian();
+  const box = parent.createDiv('hearth-card-empty hearth-daily-kanban-empty');
+  setIcon(box.createDiv('hearth-card-empty-icon'), 'clipboard-list');
+  box.createDiv({cls: 'hearth-card-empty-text', text: message});
+  return box;
+}
+function carrotDailyKanbanCreateItem(parent, task, open) {
+  // A plain div with button semantics, never a <button>: Obsidian's global
+  // button rule pins height/min-height and centres content, which clipped the
+  // three text rows of every item to a 32px strip.
+  const item = parent.createEl('div', {
+    cls: 'hearth-kanban-card hearth-daily-kanban-item',
+    attr: {role: 'button', tabindex: '0'}
+  });
+  item.createDiv({cls: 'hearth-daily-kanban-item-title', text: String(task.title || '（未命名任务）')});
+  if (task.repo) {
+    const meta = item.createDiv('hearth-daily-kanban-item-meta');
+    meta.createSpan({cls: 'hearth-daily-kanban-repo', text: String(task.repo)});
+    if (task.commit) meta.createEl('code', {cls: 'hearth-daily-kanban-commit', text: carrotDailyKanbanCommitText(task.commit)});
+  } else if (task.note) {
+    item.createDiv({cls: 'hearth-daily-kanban-item-meta'}).createSpan({cls: 'hearth-daily-kanban-note', text: String(task.note)});
+  }
+  item.createSpan({cls: 'hearth-daily-kanban-hours', text: task.hours == null ? '—' : carrotDailyKanbanHours(task.hours)});
+  const activate = () => open(task);
+  item.addEventListener('click', activate);
+  // Enter and Space are the two keys a real button would fire on; Space must
+  // not also scroll the dashboard.
+  item.addEventListener('keydown', event => {
+    const key = event && event.key;
+    if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar') return;
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    activate();
+  });
+  return item;
+}
+function carrotRenderDailyKanban(ctx, card, bodyEl, component) {
+  const app = ctx.app;
+  const {setIcon} = carrotDailyKanbanObsidian();
+  const config = card.dailyKanban || (card.dailyKanban = {date: null});
+  const pinned = carrotDailyKanbanParseDate(config.date);
+  let selected = pinned || carrotDailyKanbanToday();
+  let latestDate = null;
+  let alive = true;
+  let stamp = 0;
+  if (component && typeof component.register === 'function') component.register(() => {
+    alive = false;
+  });
+
+  const root = bodyEl.createDiv('hearth-daily-kanban');
+  const head = root.createDiv('hearth-daily-kanban-head');
+  const nav = head.createDiv('hearth-daily-kanban-nav');
+  const previous = nav.createEl('button', {cls: 'hearth-daily-kanban-nav-btn', attr: {type: 'button', 'aria-label': '前一天'}, text: '‹'});
+  const dateLabel = nav.createSpan({cls: 'hearth-daily-kanban-date'});
+  const next = nav.createEl('button', {cls: 'hearth-daily-kanban-nav-btn', attr: {type: 'button', 'aria-label': '后一天'}, text: '›'});
+  const picker = head.createEl('input', {cls: 'hearth-daily-kanban-picker', attr: {type: 'date', 'aria-label': '选择日期'}});
+  const recent = head.createEl('button', {cls: 'hearth-daily-kanban-recent', attr: {type: 'button'}, text: '最近有记录'});
+  const summary = head.createSpan({cls: 'hearth-daily-kanban-summary'});
+  const refresh = head.createEl('button', {cls: 'hearth-daily-kanban-refresh', attr: {type: 'button', 'aria-label': '刷新', title: '刷新'}});
+  setIcon(refresh, 'refresh-cw');
+  const content = root.createDiv('hearth-daily-kanban-body');
+
+  const openTask = task => {
+    new CarrotDailyKanbanModal(app, task, selected).open();
+  };
+
+  async function paint() {
+    const token = ++stamp;
+    // Recompute "today" on every paint so a card left open across midnight
+    // still labels the empty state correctly.
+    const today = carrotDailyKanbanToday();
+    dateLabel.setText(carrotDailyKanbanMonthDay(selected));
+    picker.value = selected;
+    summary.setText('');
+    content.empty();
+    const indexResult = await carrotDailyKanbanReadJson(app, `${carrotDailyKanbanDataDir}index.json`);
+    const dayResult = await carrotDailyKanbanReadJson(app, `${carrotDailyKanbanDataDir}${selected}.json`);
+    if (!alive || token !== stamp) return;
+
+    const index = indexResult.data && typeof indexResult.data === 'object' ? indexResult.data : null;
+    latestDate = index && typeof index.latest === 'string' ? index.latest : null;
+    recent.disabled = !latestDate || latestDate === selected;
+
+    const failed = dayResult.failed || (!dayResult.data && indexResult.failed ? indexResult.failed : null);
+    if (failed) {
+      carrotDailyKanbanCreateEmpty(content, `读取 ${failed.path} 失败：${failed.reason}`);
+      return;
+    }
+    if (!dayResult.data) {
+      if (indexResult.missing) {
+        carrotDailyKanbanCreateEmpty(content, '未找到看板数据，请先运行 export_daily_tasks.py');
+      } else if (selected === today) {
+        carrotDailyKanbanCreateEmpty(content, `今天（${carrotDailyKanbanMonthDay(selected)}）没有提交记录`);
+      } else {
+        carrotDailyKanbanCreateEmpty(content, `${carrotDailyKanbanMonthDay(selected)} 没有记录`);
+      }
+      return;
+    }
+
+    const day = dayResult.data;
+    const groups = carrotDailyKanbanGroupTasks(day);
+    const tasks = Array.isArray(day.tasks) ? day.tasks : [];
+    if (!groups.length) {
+      carrotDailyKanbanCreateEmpty(content, selected === today
+        ? `今天（${carrotDailyKanbanMonthDay(selected)}）没有提交记录`
+        : `${carrotDailyKanbanMonthDay(selected)} 没有记录`);
+      return;
+    }
+    const hours = Number.isFinite(Number(day.totals?.hours))
+      ? Number(day.totals.hours)
+      : tasks.reduce((total, task) => total + (Number.isFinite(Number(task.hours)) ? Number(task.hours) : 0), 0);
+    const count = carrotDailyKanbanCount(day.totals?.tasks, tasks.length) || tasks.length;
+    summary.setText(`${count} 条 · ${carrotDailyKanbanHours(hours)}`);
+
+    const board = content.createDiv('hearth-kanban');
+    for (const group of groups) {
+      const column = board.createDiv('hearth-kanban-col');
+      column.toggleClass('is-other-column', !!group.source?.isOther);
+      const columnHead = column.createDiv('hearth-kanban-col-head');
+      columnHead.createSpan({cls: 'hearth-kanban-col-title', text: group.label, attr: {title: group.label}});
+      columnHead.createSpan({cls: 'hearth-kanban-col-count', text: `${group.count} 条 · ${carrotDailyKanbanHours(group.hours)}`});
+      const columnBody = column.createDiv('hearth-kanban-col-body');
+      for (const task of group.tasks) carrotDailyKanbanCreateItem(columnBody, task, openTask);
+      if (!group.tasks.length) columnBody.createDiv({cls: 'hearth-daily-kanban-col-empty', text: '—'});
+    }
+  }
+
+  previous.addEventListener('click', () => {
+    selected = carrotDailyKanbanShiftDate(selected, -1) || selected;
+    paint();
+  });
+  next.addEventListener('click', () => {
+    selected = carrotDailyKanbanShiftDate(selected, 1) || selected;
+    paint();
+  });
+  picker.addEventListener('change', () => {
+    selected = carrotDailyKanbanParseDate(picker.value) || carrotDailyKanbanToday();
+    paint();
+  });
+  recent.addEventListener('click', () => {
+    if (!latestDate) return;
+    selected = latestDate;
+    paint();
+  });
+  refresh.addEventListener('click', () => paint());
+  paint();
+}
+async function carrotDailyKanbanOpenSource(app, date) {
+  const {Notice} = carrotDailyKanbanObsidian();
+  const path = `${carrotDailyKanbanSourceDir}${date}-任务清单.md`;
+  try {
+    const file = app.vault.getAbstractFileByPath(path);
+    if (!file) {
+      new Notice(`找不到源文件：${path}`);
+      return;
+    }
+    await app.workspace.getLeaf(true).openFile(file);
+  } catch {
+    new Notice(`无法打开源文件：${path}`);
+  }
+}
+function carrotDailyKanbanCopyTitle(title) {
+  const {Notice} = carrotDailyKanbanObsidian();
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(title).then(
+        () => new Notice('已复制任务名'),
+        () => new Notice('复制失败，请手动选择文本')
+      );
+      return;
+    }
+  } catch {}
+  new Notice('当前环境不支持剪贴板，请手动复制');
+}
+function carrotDailyKanbanModalSection(content, label, text) {
+  const section = content.createDiv('carrot-daily-kanban-modal-section');
+  section.createDiv({cls: 'carrot-daily-kanban-modal-label', text: label});
+  section.createEl('p', {cls: 'carrot-daily-kanban-modal-text', text: String(text == null || text === '' ? '—' : text)});
+  return section;
+}
+var CarrotDailyKanbanModal = class extends require('obsidian').Modal {
+  constructor(app, task, date) {
+    super(app);
+    this.task = task || {};
+    this.taskDate = date || '';
+    if (typeof carrotHomeStyleModal === 'function') carrotHomeStyleModal(this);
+    this.modalEl.classList.add('carrot-daily-kanban-modal');
+  }
+  onOpen() {
+    const details = this.task.details && typeof this.task.details === 'object' ? this.task.details : {};
+    this.titleEl.setText(String(this.task.title || '任务详情'));
+    const content = this.contentEl;
+    content.addClass('carrot-daily-kanban-modal-content');
+    carrotDailyKanbanModalSection(content, '内容', details['内容'] ?? this.task.note ?? '');
+    carrotDailyKanbanModalSection(content, '提交', details['提交']);
+    carrotDailyKanbanModalSection(content, '改动', details['改动']);
+    const known = ['内容', '提交', '改动'];
+    const remaining = Object.keys(details).filter(key => !known.includes(key));
+    if (remaining.length) {
+      const table = content.createEl('table', {cls: 'carrot-daily-kanban-modal-table'});
+      const tbody = table.createEl('tbody');
+      for (const key of remaining) {
+        const row = tbody.createEl('tr');
+        row.createEl('th', {attr: {scope: 'row'}, text: key});
+        row.createEl('td', {text: String(details[key] == null || details[key] === '' ? '—' : details[key])});
+      }
+    }
+    const footer = content.createDiv('carrot-daily-kanban-modal-actions');
+    footer.createEl('button', {attr: {type: 'button'}, text: '打开源文件'}).addEventListener('click', () => {
+      carrotDailyKanbanOpenSource(this.app, this.taskDate);
+    });
+    footer.createEl('button', {attr: {type: 'button'}, text: '复制任务名'}).addEventListener('click', () => {
+      carrotDailyKanbanCopyTitle(String(this.task.title || ''));
+    });
+    footer.createEl('button', {cls: 'mod-cta', attr: {type: 'button'}, text: '关闭'}).addEventListener('click', () => this.close());
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+function carrotRenderDailyKanbanEditor(tabEl, editor) {
+  const {Setting} = carrotDailyKanbanObsidian();
+  const card = editor.card;
+  if (!card.dailyKanban || typeof card.dailyKanban !== 'object') card.dailyKanban = {date: null};
+  new Setting(tabEl)
+    .setName('看板数据目录')
+    .setDesc('卡片只读库内「禅道看板/data/」的每日 JSON，由 export_daily_tasks.py 生成；文件缺失时显示空状态。');
+  new Setting(tabEl)
+    .setName('默认日期')
+    .setDesc('留空表示每天显示今天；填入 YYYY-MM-DD 可固定到某一天。')
+    .addText(text => {
+      text.setPlaceholder('YYYY-MM-DD');
+      text.setValue(card.dailyKanban.date || '');
+      text.onChange(value => {
+        const trimmed = String(value ?? '').trim();
+        const parsed = carrotDailyKanbanParseDate(trimmed);
+        card.dailyKanban.date = trimmed ? (parsed || card.dailyKanban.date || null) : null;
+        editor.opts.save();
+      });
+    });
+}
+
+/* --- daily-kanban registration: kept last so every dependency above exists --- */
+var carrotDailyKanbanTemplate = {
+  id: 'daily-kanban', name: '每日任务', icon: 'clipboard-list',
+  build: () => ({kind: 'daily-kanban', title: '每日任务', dailyKanban: {date: null}, w: 6, h: 5})
+};
+var carrotDailyKanbanKind = {
+  kind: 'daily-kanban',
+  templates: [carrotDailyKanbanTemplate],
+  render: (ctx, card, bodyEl, component) => carrotRenderDailyKanban(ctx, card, bodyEl, component),
+  renderEditor: (tabEl, editor) => carrotRenderDailyKanbanEditor(tabEl, editor),
+  // Deep-copy the nested config, but only for cards that actually carry it:
+  // cloneConfig runs for every registered kind on every card clone.
+  cloneConfig: (card, copy) => {
+    if (card.dailyKanban && typeof card.dailyKanban === 'object') copy.dailyKanban = {...card.dailyKanban};
+  },
+  liveness: {mode: 'vault', shouldRedraw: (card, change) => carrotDailyKanbanShouldRedraw(change)}
+};
+ls['daily-kanban'] = carrotDailyKanbanKind;
+if (Jo.indexOf('daily-kanban') < 0) Jo.push('daily-kanban');
+var carrotDailyKanbanMenu = Il.find(group => group.category === 'planning');
+if (carrotDailyKanbanMenu && carrotDailyKanbanMenu.templates.indexOf('daily-kanban') < 0) carrotDailyKanbanMenu.templates.push('daily-kanban');
+im.set('daily-kanban', carrotDailyKanbanTemplate);
+// ZC/Pl were snapshots built from the menu at bundle load. Rebuild both in
+// place so the picker cannot resolve a menu id that `im` does not know.
+ZC.length = 0;
+for (const carrotDailyKanbanGroup of Il) for (const carrotDailyKanbanId of carrotDailyKanbanGroup.templates) ZC.push(carrotDailyKanbanId);
+Pl.length = 0;
+for (const carrotDailyKanbanPlId of ZC) {
+  const carrotDailyKanbanPlTemplate = im.get(carrotDailyKanbanPlId);
+  if (!carrotDailyKanbanPlTemplate) throw new Error(`Unknown card template id in TEMPLATE_MENU_ORDER: ${carrotDailyKanbanPlId}`);
+  Pl.push(carrotDailyKanbanPlTemplate);
+}
+var carrotDailyKanbanI18n = d();
+if (carrotDailyKanbanI18n) {
+  if (carrotDailyKanbanI18n.templates) carrotDailyKanbanI18n.templates['daily-kanban'] = '每日任务';
+  if (carrotDailyKanbanI18n.templateDescriptions) carrotDailyKanbanI18n.templateDescriptions['daily-kanban'] = '从「禅道看板/data」读取每日任务与工时，按项目分列展示';
+  if (carrotDailyKanbanI18n.editors && carrotDailyKanbanI18n.editors.kinds) carrotDailyKanbanI18n.editors.kinds['daily-kanban'] = '每日任务';
+}
+/* --- end daily-kanban registration --- */
+
 /* Carrot Home portable edition: BRAT edition: embedded defaults and fictional local samples. */
 ;(() => {
   const { Notice, Modal, Setting, TFile, normalizePath } = re;
   const base = 'Carrot Home 示例';
-  const defaults = {"title":"我的秘密基地","showTitle":true,"logo":"","logoIcon":"","tabIcon":"","themeColorTarget":"none","showSearch":true,"searchPlaceholder":"","showNewNoteButton":true,"newNoteButtonMode":"newNote","searchContents":true,"searchEngine":"builtin","backgroundKind":"default","backgroundValue":"","backgroundOpacity":0.35,"backgroundBlur":2,"backgroundLayout":"full","bannerHeight":220,"bannerFade":true,"bannerFullWidth":false,"openOnStartup":true,"replaceNewTabs":true,"focusSearchOnOpen":false,"liveRefresh":false,"mobileSearchOnly":false,"showMobileActionBar":true,"mobileActionButtons":[{"id":"action-new-note","label":"新建笔记","icon":"plus","type":"command","target":"carrot-home:new-note"},{"id":"action-new-drawing","label":"新建白板","icon":"pen-tool","type":"command","target":"carrot-home:new-drawing"},{"id":"action-record-voice","label":"录音","icon":"mic","type":"command","target":"carrot-home:record-voice"},{"id":"action-daily-note","label":"今日日记","icon":"calendar","type":"command","target":"carrot-home:open-daily-note"}],"disableExternalCalls":false,"openIn":"tab","openInOverrides":{"link":"default","search":"default","card":"default","newNote":"default"},"openFromOutside":"same","lowPower":false,"lowPowerBackgroundColor":"#4a4459","compact":false,"arrangeButtonVisibility":"always","dashboardSwitcherVisibility":"always","cardOpacity":0.5,"cardBlur":7,"cardRadius":14,"cardBorderWidth":1,"hiddenFilters":["bases","presentations","3d","spreadsheets"],"dashboards":[{"id":"dash-mtcqviyf-8009","name":"Home","cards":[{"kind":"clock","title":"","x":0,"y":0,"w":12,"h":2,"id":"card-mtcqx5it-0-2039","fx":0,"fw":0.20125,"fy":0,"fh":118,"clock":{"mode":"digital","hourFormat":"24"},"commands":[]},{"kind":"tasks","title":"Tasks","x":6,"y":2,"w":6,"h":5,"tasks":{"source":"tasknotes","layout":"kanban","kanbanDoneColumns":["done"],"kanbanOrder":["open","in-progress","done","none"],"kanbanColumnSort":{"done":{"reverse":true}}},"id":"card-mtcqx5it-2-1584","fx":0.21140939597315436,"fw":0.7885906040268457,"fy":0,"fh":625},{"kind":"schedule","title":"Calendar","x":0,"y":7,"w":8,"h":6,"id":"card-mtcqx5it-3-9810","fx":0,"fw":0.20125,"fy":117,"fh":358,"schedule":{"taskNotes":{"enabled":true,"scheduled":true,"due":true,"recurring":true,"timeblocks":true,"completed":true,"archived":false,"allowComplete":true,"subscriptions":true,"colorBy":"status"}}},{"kind":"recent","title":"Recent","count":10,"x":8,"y":7,"w":4,"h":4,"id":"card-mtcqx5it-4-7418","fx":0,"fw":0.20067796610169492,"fy":641,"fh":454},{"kind":"leaf","title":"项目甘特图","leafView":{"viewType":"hearth-gantt-view","hideHeader":true},"x":0,"y":13,"w":12,"h":6,"id":"card-hearth-gantt-1787917216","fx":0.21143847487001732,"fw":0.7885615251299827,"fy":641,"fh":571},{"kind":"bookmarks","title":"Bookmarks","x":0,"y":19,"w":4,"h":3,"id":"card-mtcqx5it-6-9500","fx":0,"fw":0.20125,"fy":491,"fh":134}],"fitToPage":false}],"activeDashboardId":"dash-mtcqviyf-8009","pinnedCards":[],"gridColumns":12,"rowHeight":92,"favorites":[],"fitToPage":true,"taskNotesStatusField":"status","taskNotesDueField":"due","taskNotesPriorityField":"priority","taskNotesDoneValue":"done","taskFieldsEnabled":false,"taskFields":[],"customFileIcons":true,"iconizeIconProperty":"icon","maxWidth":1600,"lastSeenVersion":"2.3.0","setupStatus":"done","homeToolbarActions":[{"id":"daily-note","label":"打开/创建今天的日记","icon":"calendar-days","commandId":"daily-notes","enabled":true},{"id":"tasknotes-pomodoro","label":"打开 TaskNotes 番茄钟","icon":"timer","commandId":"tasknotes:open-pomodoro-view","enabled":true},{"id":"command-mtjkyvmx","label":"TaskNotes: 打开日历视图","icon":"circle-check-big","commandId":"tasknotes:open-advanced-calendar-view","enabled":false}],"headerReadability":"none"};
+  const defaults = {"title":"我的秘密基地","showTitle":true,"logo":"","logoIcon":"","tabIcon":"","themeColorTarget":"none","showSearch":true,"searchPlaceholder":"","showNewNoteButton":true,"newNoteButtonMode":"newNote","searchContents":true,"searchEngine":"builtin","backgroundKind":"default","backgroundValue":"","backgroundOpacity":0.35,"backgroundBlur":2,"backgroundLayout":"full","bannerHeight":220,"bannerFade":true,"bannerFullWidth":false,"openOnStartup":true,"replaceNewTabs":true,"focusSearchOnOpen":false,"liveRefresh":false,"mobileSearchOnly":false,"showMobileActionBar":true,"mobileActionButtons":[{"id":"action-new-note","label":"新建笔记","icon":"plus","type":"command","target":"carrot-home:new-note"},{"id":"action-new-drawing","label":"新建白板","icon":"pen-tool","type":"command","target":"carrot-home:new-drawing"},{"id":"action-record-voice","label":"录音","icon":"mic","type":"command","target":"carrot-home:record-voice"},{"id":"action-daily-note","label":"今日日记","icon":"calendar","type":"command","target":"carrot-home:open-daily-note"}],"disableExternalCalls":false,"openIn":"tab","openInOverrides":{"link":"default","search":"default","card":"default","newNote":"default"},"openFromOutside":"same","lowPower":false,"lowPowerBackgroundColor":"#4a4459","compact":false,"arrangeButtonVisibility":"always","dashboardSwitcherVisibility":"always","cardOpacity":0.5,"cardBlur":7,"cardRadius":14,"cardBorderWidth":1,"hiddenFilters":["bases","presentations","3d","spreadsheets"],"dashboards":[{"id":"dash-mtcqviyf-8009","name":"Home","cards":[{"kind":"clock","title":"","x":0,"y":0,"w":12,"h":2,"id":"card-mtcqx5it-0-2039","fx":0,"fw":0.20125,"fy":0,"fh":118,"clock":{"mode":"digital","hourFormat":"24"},"commands":[]},{"kind":"tasks","title":"Tasks","x":6,"y":2,"w":6,"h":5,"tasks":{"source":"tasknotes","layout":"kanban","kanbanDoneColumns":["done"],"kanbanOrder":["open","in-progress","done","none"],"kanbanColumnSort":{"done":{"reverse":true}}},"id":"card-mtcqx5it-2-1584","fx":0.21140939597315436,"fw":0.7885906040268457,"fy":0,"fh":625},{"kind":"schedule","title":"Calendar","x":0,"y":7,"w":8,"h":6,"id":"card-mtcqx5it-3-9810","fx":0,"fw":0.20125,"fy":117,"fh":358,"schedule":{"taskNotes":{"enabled":true,"scheduled":true,"due":true,"recurring":true,"timeblocks":true,"completed":true,"archived":false,"allowComplete":true,"subscriptions":true,"colorBy":"status"}}},{"kind":"recent","title":"Recent","count":10,"x":8,"y":7,"w":4,"h":4,"id":"card-mtcqx5it-4-7418","fx":0,"fw":0.20067796610169492,"fy":641,"fh":454},{"kind":"leaf","title":"项目甘特图","leafView":{"viewType":"hearth-gantt-view","hideHeader":true},"x":0,"y":13,"w":12,"h":6,"id":"card-hearth-gantt-1787917216","fx":0.21143847487001732,"fw":0.7885615251299827,"fy":641,"fh":571},{"kind":"bookmarks","title":"Bookmarks","x":0,"y":19,"w":4,"h":3,"id":"card-mtcqx5it-6-9500","fx":0,"fw":0.20125,"fy":491,"fh":134}],"fitToPage":false}],"activeDashboardId":"dash-mtcqviyf-8009","pinnedCards":[],"gridColumns":12,"rowHeight":92,"favorites":[],"fitToPage":true,"taskNotesStatusField":"status","taskNotesDueField":"due","taskNotesPriorityField":"priority","taskNotesDoneValue":"done","taskFieldsEnabled":false,"taskFields":[],"customFileIcons":true,"iconizeIconProperty":"icon","maxWidth":1600,"lastSeenVersion":"2.4.0","setupStatus":"done","homeToolbarActions":[{"id":"daily-note","label":"打开/创建今天的日记","icon":"calendar-days","commandId":"daily-notes","enabled":true},{"id":"tasknotes-pomodoro","label":"打开 TaskNotes 番茄钟","icon":"timer","commandId":"tasknotes:open-pomodoro-view","enabled":true},{"id":"command-mtjkyvmx","label":"TaskNotes: 打开日历视图","icon":"circle-check-big","commandId":"tasknotes:open-advanced-calendar-view","enabled":false}],"headerReadability":"none"};
   const entries = [{"path":"Carrot Home 示例/开始使用.md","content":"# 欢迎来到 Carrot Home\n\n> **开始前先看这里：想要和演示画面一样的效果，请同时安装并启用配套插件**\n> - **TaskNotes**（在 Obsidian 社区插件市场搜索安装并启用）：驱动右侧**任务看板／日期清单**、右上角**专注一刻**番茄钟与日历任务同步；未安装时任务区只会显示启用提示。\n> - **Carrot Gantt**（通过 BRAT 添加 `carrot-tree/carrot-gantt` 并启用）：驱动右下角**项目甘特图**；未安装时甘特图卡片会提示视图不可用。\n> - **核心插件与最左侧按钮**：开启 Obsidian 核心插件「书签」「日记」「白板」「录音机」；如果看不到 Obsidian 最左侧功能区的 🥕 图标，请确认已启用 Carrot Home，并在 **设置 → 外观 → 界面** 打开「显示功能区」。\n> - **背景与配色**：演示图里的壁纸与主题色属于个人外观配置，插件默认提供内置渐变背景，可在 **设置 → Carrot Home → 背景** 自行更换。\n\n这是一套可离线使用的示例工作台。示例均为虚构，可编辑、勾选或删除。\n\n- Home：左侧时钟、日历、书签和最近笔记；右侧任务看板与项目甘特图。\n- 项目甘特图的新增项目入口可创建制作流程。\n- 双击/点击任务可按 TaskNotes 设置编辑或打开笔记；拖到其他看板列可修改状态。\n- 日期在首次启用时自动设为当天附近。以后重启不会重置任务，也不会补回你删除的示例。\n- 新任务默认放在 `Carrot Home 示例/任务`；可在 TaskNotes 设置里更改目录。\n- 这些示例只在本地读写；云日历、微信读书等账号功能需使用者自行配置，不附任何原作者凭据。\n\n## 快速试用\n\n1. 将“脚本-第一支示例视频”从进行中拖到已完成。\n2. 打开项目甘特图，调整一项任务日期。\n3. 在项目甘特图里新建自己的项目和任务。\n\n[[Carrot Home 示例/项目/第一支示例视频]] · [[Carrot Home 示例/项目/整理个人知识库]]\n\n## 布局与快捷功能\n\n默认板块位置、大小、间距和颜色来自原工作台。标题改为“我的秘密基地”；原布局随窗口宽度自适应，内容较长时向下滚动。\n\n移动端的画板按钮在未安装 Excalidraw 时使用 Obsidian 自带白板；录音使用核心录音机。日记、书签、白板、录音机和数据库需要开启对应核心插件。\n\n## 示例与真实工作\n\n删除示例前，可以先建立自己的项目与任务。所有示例都集中在本目录。工作台查询会读取库内带 task 标签的任务和 type: video 的项目；用于已有库时，也会显示符合这些字段的真实内容。\n"},{"path":"Carrot Home 示例/项目/第一支示例视频.md","content":"---\ntitle: 第一支示例视频\ncarrotProject: true\nproject_workflow: video\nproject_status: active\ntype: video\nvideo_stage: script\ntarget_publish: {{DAY:7}}\ntags: [示例项目]\n---\n\n# 第一支示例视频\n\n这是虚构示例，展示项目与任务的关联。\n\n## 目标\n\n完成一次从计划到交付的练习。\n\n## 下一步\n\n在主页任务卡片中更新进度。\n"},{"path":"Carrot Home 示例/项目/整理个人知识库.md","content":"---\ntitle: 整理个人知识库\ncarrotProject: true\nproject_workflow: general\nproject_status: active\ntags: [示例项目]\n---\n\n# 整理个人知识库\n\n这是虚构示例，展示项目与任务的关联。\n\n## 目标\n\n完成一次从计划到交付的练习。\n\n## 下一步\n\n在主页任务卡片中更新进度。\n"},{"path":"Carrot Home 示例/项目/已发布示例视频.md","content":"---\ntitle: 已发布示例视频\ncarrotProject: true\nproject_workflow: video\nproject_status: completed\ntype: video\nvideo_stage: published\ntarget_publish: {{DAY:-1}}\npublished_date: {{DAY:-1}}\ntags: [示例项目]\n---\n\n# 已发布示例视频\n\n这是虚构示例，展示项目与任务的关联。\n\n## 目标\n\n完成一次从计划到交付的练习。\n\n## 下一步\n\n在主页任务卡片中更新进度。\n"},{"path":"Carrot Home 示例/任务/选题-第一支示例视频.md","content":"---\ntitle: 选题-第一支示例视频\nstatus: done\npriority: normal\ntags: [task, CarrotHome示例]\nscheduled: {{DAY:-1}}\ndue: {{DAY:0}}\nprojects:\n  - \"[[Carrot Home 示例/项目/第一支示例视频]]\"\ncompletedDate: {{DAY:0}}\ndateCreated: {{DAY:0}}\ndateModified: {{DAY:0}}\n---\n\n这是可自由修改或删除的示例任务。\n\n## 完成标准\n\n完成标题描述的动作，然后在看板中更新状态。\n"},{"path":"Carrot Home 示例/任务/脚本-第一支示例视频.md","content":"---\ntitle: 脚本-第一支示例视频\nstatus: in-progress\npriority: high\ntags: [task, CarrotHome示例]\nscheduled: {{DAY:0}}\ndue: {{DAY:1}}\nprojects:\n  - \"[[Carrot Home 示例/项目/第一支示例视频]]\"\ndateCreated: {{DAY:0}}\ndateModified: {{DAY:0}}\n---\n\n这是可自由修改或删除的示例任务。\n\n## 完成标准\n\n完成标题描述的动作，然后在看板中更新状态。\n"},{"path":"Carrot Home 示例/任务/拍摄-第一支示例视频.md","content":"---\ntitle: 拍摄-第一支示例视频\nstatus: open\npriority: normal\ntags: [task, CarrotHome示例]\nscheduled: {{DAY:1}}\ndue: {{DAY:2}}\nprojects:\n  - \"[[Carrot Home 示例/项目/第一支示例视频]]\"\ndateCreated: {{DAY:0}}\ndateModified: {{DAY:0}}\n---\n\n这是可自由修改或删除的示例任务。\n\n## 完成标准\n\n完成标题描述的动作，然后在看板中更新状态。\n"},{"path":"Carrot Home 示例/任务/剪辑-第一支示例视频.md","content":"---\ntitle: 剪辑-第一支示例视频\nstatus: open\npriority: normal\ntags: [task, CarrotHome示例]\nscheduled: {{DAY:2}}\ndue: {{DAY:4}}\nprojects:\n  - \"[[Carrot Home 示例/项目/第一支示例视频]]\"\ndateCreated: {{DAY:0}}\ndateModified: {{DAY:0}}\n---\n\n这是可自由修改或删除的示例任务。\n\n## 完成标准\n\n完成标题描述的动作，然后在看板中更新状态。\n"},{"path":"Carrot Home 示例/任务/发布-第一支示例视频.md","content":"---\ntitle: 发布-第一支示例视频\nstatus: open\npriority: low\ntags: [task, CarrotHome示例]\nscheduled: {{DAY:5}}\ndue: {{DAY:6}}\nprojects:\n  - \"[[Carrot Home 示例/项目/第一支示例视频]]\"\ndateCreated: {{DAY:0}}\ndateModified: {{DAY:0}}\n---\n\n这是可自由修改或删除的示例任务。\n\n## 完成标准\n\n完成标题描述的动作，然后在看板中更新状态。\n"},{"path":"Carrot Home 示例/任务/整理收件箱.md","content":"---\ntitle: 整理收件箱\nstatus: in-progress\npriority: normal\ntags: [task, CarrotHome示例]\nscheduled: {{DAY:0}}\ndue: {{DAY:2}}\nprojects:\n  - \"[[Carrot Home 示例/项目/整理个人知识库]]\"\ndateCreated: {{DAY:0}}\ndateModified: {{DAY:0}}\n---\n\n这是可自由修改或删除的示例任务。\n\n## 完成标准\n\n完成标题描述的动作，然后在看板中更新状态。\n"},{"path":"Carrot Home 示例/任务/建立三个常用分类.md","content":"---\ntitle: 建立三个常用分类\nstatus: open\npriority: low\ntags: [task, CarrotHome示例]\nscheduled: {{DAY:2}}\ndue: {{DAY:4}}\nprojects:\n  - \"[[Carrot Home 示例/项目/整理个人知识库]]\"\ndateCreated: {{DAY:0}}\ndateModified: {{DAY:0}}\n---\n\n这是可自由修改或删除的示例任务。\n\n## 完成标准\n\n完成标题描述的动作，然后在看板中更新状态。\n"},{"path":"Carrot Home 示例/任务/阅读工作台使用说明.md","content":"---\ntitle: 阅读工作台使用说明\nstatus: done\npriority: normal\ntags: [task, CarrotHome示例]\nscheduled: {{DAY:0}}\ndue: {{DAY:0}}\nprojects:\n  - \"[[Carrot Home 示例/项目/整理个人知识库]]\"\ncompletedDate: {{DAY:0}}\ndateCreated: {{DAY:0}}\ndateModified: {{DAY:0}}\n---\n\n这是可自由修改或删除的示例任务。\n\n## 完成标准\n\n完成标题描述的动作，然后在看板中更新状态。\n"},{"path":"Carrot Home 示例/任务/发布-已发布示例视频.md","content":"---\ntitle: 发布-已发布示例视频\nstatus: done\npriority: normal\ntags: [task, CarrotHome示例]\nscheduled: {{DAY:-2}}\ndue: {{DAY:-1}}\nprojects:\n  - \"[[Carrot Home 示例/项目/已发布示例视频]]\"\ncompletedDate: {{DAY:-1}}\ndateCreated: {{DAY:0}}\ndateModified: {{DAY:0}}\n---\n\n这是可自由修改或删除的示例任务。\n\n## 完成标准\n\n完成标题描述的动作，然后在看板中更新状态。\n"},{"path":"Carrot Home 示例/任务/想到一个新点子，稍后整理.md","content":"---\ntitle: 想到一个新点子，稍后整理\nstatus: none\npriority: none\ntags: [task, CarrotHome示例]\ndateCreated: {{DAY:0}}\ndateModified: {{DAY:0}}\n---\n\n这是可自由修改或删除的示例任务。\n\n## 完成标准\n\n完成标题描述的动作，然后在看板中更新状态。\n"},{"path":"Carrot Home 示例/选题/示例-分享我的工作台.md","content":"---\ntitle: 示例-分享我的工作台\ntype: video\nvideo_stage: idea\nproject_status: active\ntags: [选题]\n---\n\n# 分享我的工作台\n\n## 为什么想做\n\n把一个好用的小方法讲清楚。\n\n## 提纲与脚本\n\n- 遇到了什么问题\n- 我的解决方法\n- 观众可以马上试的一个动作\n"}];
   const freshSettings = saved => saved == null || (typeof saved === 'object' && !Array.isArray(saved) && !Object.keys(saved).length);
   const dir = plugin => plugin.manifest.dir || `${plugin.app.vault.configDir}/plugins/carrot-home`;

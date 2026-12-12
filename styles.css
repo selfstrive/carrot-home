@@ -14411,3 +14411,291 @@ body.hearth-dv-resizing {
 body.carrot-home-tooltip-quiet .tooltip.carrot-home-tooltip {
   display: none;
 }
+
+/* --------------------------------------------------------------------------
+ * Daily kanban card (禅道看板 data/). The body reuses the Tasks kanban classes
+ * so columns look identical; only the header row and the three-line item are new.
+ * -------------------------------------------------------------------------- */
+.hearth-daily-kanban {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 8px;
+}
+
+.hearth-daily-kanban-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 0 2px;
+  flex: 0 0 auto;
+}
+
+.hearth-daily-kanban-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.hearth-daily-kanban-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.hearth-daily-kanban-nav-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.hearth-daily-kanban-date {
+  min-width: 40px;
+  text-align: center;
+  font-size: 0.85rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-normal);
+}
+
+.hearth-daily-kanban-picker {
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: var(--background-primary);
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.hearth-daily-kanban-recent {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hearth-daily-kanban-recent:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.hearth-daily-kanban-recent:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.hearth-daily-kanban-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.hearth-daily-kanban-refresh:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.hearth-daily-kanban-refresh .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.hearth-daily-kanban-summary {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hearth-daily-kanban-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.hearth-daily-kanban-body > .hearth-kanban {
+  height: 100%;
+}
+
+.hearth-daily-kanban .hearth-card-empty {
+  flex: 1;
+  min-height: 0;
+}
+
+/* The item is a plain div with button semantics, but it still carries the Tasks
+ * kanban classes ("hearth-kanban-card"), so every layout metric the host theme
+ * or the Tasks CSS might impose on a card/button is declared explicitly here.
+ * "hearth-view .hearth-kanban-card" is 0,2,0, hence the two-class selector. */
+.hearth-daily-kanban-item,
+.hearth-daily-kanban .hearth-daily-kanban-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  height: auto;
+  min-height: 0;
+  gap: 3px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  width: 100%;
+  border-width: var(--card-border-width, 1px);
+  box-sizing: border-box;
+}
+
+.hearth-daily-kanban-item:hover {
+  background: var(--background-modifier-hover);
+}
+
+.hearth-daily-kanban-item:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+}
+
+.hearth-daily-kanban-item-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
+  font-size: 0.85rem;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.hearth-daily-kanban-item-meta {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hearth-daily-kanban-repo {
+  display: inline-block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.hearth-daily-kanban-commit {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-family: var(--font-monospace);
+  font-size: 0.72rem;
+  color: var(--text-faint);
+}
+
+.hearth-daily-kanban-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.hearth-daily-kanban-hours {
+  align-self: flex-start;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card-accent, var(--interactive-accent)) 12%, transparent);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.hearth-daily-kanban-col-empty {
+  padding: 4px 0;
+  color: var(--text-faint);
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+/* Detail dialog: every rule is scoped to this dialog, so shared Modal styles
+ * (and the release check for community-plugin modal titles) stay untouched. */
+.carrot-daily-kanban-modal .modal-title {
+  font-weight: 600;
+}
+
+.carrot-daily-kanban-modal .carrot-daily-kanban-modal-section {
+  margin: 0 0 12px;
+}
+
+.carrot-daily-kanban-modal .carrot-daily-kanban-modal-label {
+  margin-bottom: 4px;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.carrot-daily-kanban-modal .carrot-daily-kanban-modal-text {
+  margin: 0;
+  color: var(--text-normal);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.carrot-daily-kanban-modal .carrot-daily-kanban-modal-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.carrot-daily-kanban-modal .carrot-daily-kanban-modal-table th,
+.carrot-daily-kanban-modal .carrot-daily-kanban-modal-table td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  text-align: left;
+  vertical-align: top;
+  word-break: break-word;
+}
+
+.carrot-daily-kanban-modal .carrot-daily-kanban-modal-table th {
+  width: 30%;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.carrot-daily-kanban-modal .carrot-daily-kanban-modal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 16px;
+}

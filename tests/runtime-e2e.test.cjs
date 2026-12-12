@@ -141,7 +141,7 @@ test('upgrade, command and settings About render the same ordered release entrie
     modal.close();return result;
   }
   const automatic=entries(), versions=automatic.map(([version])=>version);
-  assert.deepEqual(versions.slice(0,3),['2.3.0','2.2.3','2.2.2']);
+  assert.deepEqual(versions.slice(0,3),['2.4.0','2.3.0','2.2.3']);
   assert.equal(new Set(versions).size,versions.length);
   h.commands.get('show-whats-new').callback(); assert.deepEqual(entries(),automatic);
   h.app.saveLocalStorage('hearth-settings-tab','about'); h.tab.display();

@@ -1156,7 +1156,13 @@ if(cfg.kanbanCollapsed?.includes(oldKey)){cfg.kanbanCollapsed=cfg.kanbanCollapse
 /* Carrot Home owns its release notes. Keep per-device acknowledgement outside
  * data.json so merely loading a new plugin version cannot rewrite layouts. */
 ;(()=>{
-const HhCarrotReleaseNotes=[{version:"2.3.0",date:"2026-12-12",markdown:`### 渲染与交互性能优化
+const HhCarrotReleaseNotes=[{version:"2.4.0",date:"2026-12-12",markdown:`### 每日任务看板
+
+- 新增「每日任务」看板卡：读取 \`禅道看板/data\` 中由 \`export_daily_tasks.py\` 导出的每日任务 JSON，按项目编码分列，列头显示任务条数与工时合计。
+- 任务卡显示仓库与 commit 短哈希；点击可查看「内容 / 提交 / 改动」，并直接打开当天源文件。
+- 默认显示今天，支持前一天／后一天、日期选择与「最近有记录」跳转；没有记录的日期显示「无记录」。
+- 卡片只读：不写入笔记或任何数据，导出文件缺失时只显示空状态。
+`},{version:"2.3.0",date:"2026-12-12",markdown:`### 渲染与交互性能优化
 
 - 仪表盘增量渲染：卡片列表与外观未变时不再重建 484 个元素，render 44.6 ms → **9.9 ms**（可在控制台执行 \`window.__carrotIncrementalRender=false\` 回退到旧路径）
 - 命令表缓存：一次渲染里的 \`listCommands\` 调用 3 次 / 22.2 ms → **0 次**

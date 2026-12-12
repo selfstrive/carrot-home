@@ -50,7 +50,7 @@ function carrotBackupReliabilityCore({kinds, defaults = {}}) {
     expect(value[key], 'number', `${path}.${key}`);
     if (!Number.isFinite(value[key]) || value[key] < min || value[key] > max) fail(`${path}.${key} 超出可用范围`);
   }
-  const configObjects = ['reading','clock','tasks','calendar','schedule','stats','savedSearch','heatmap','calculator','rss','slideshow','jira','dataview','datacore','git','leafView','secondView','weather','pet','templater'];
+  const configObjects = ['reading','clock','tasks','calendar','schedule','stats','savedSearch','heatmap','calculator','rss','slideshow','jira','dataview','datacore','git','leafView','secondView','weather','pet','templater','dailyKanban'];
   function validateConfig(card, path) {
     for (const key of configObjects) if (own(card, key)) expect(card[key], 'object', `${path}.${key}`);
     for (const key of ['links','commands']) if (own(card, key)) {
@@ -81,6 +81,14 @@ function carrotBackupReliabilityCore({kinds, defaults = {}}) {
       numeric(card.weather.place, 'lon', `${path}.weather.place`, -180, 180);
     }
     if (card.pet) fields(card.pet, {species:'string',name:'string'}, `${path}.pet`);
+    if (card.dailyKanban) {
+      const cfg = card.dailyKanban, p = `${path}.dailyKanban`;
+      // null means "follow today"; a pinned value must be a real calendar day.
+      if (own(cfg, 'date') && cfg.date !== null) {
+        expect(cfg.date, 'string', `${p}.date`);
+        if (cfg.date && !/^\d{4}-\d{2}-\d{2}$/.test(cfg.date)) fail(`${p}.date 需要使用 YYYY-MM-DD 或留空`);
+      }
+    }
   }
   function card(value, index = 0, path = `卡片 ${index + 1}`) {
     expect(value, 'object', path);
