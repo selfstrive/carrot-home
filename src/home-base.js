@@ -586,6 +586,100 @@ yD=function(view,card,body,component,events){let refresh=originalYD(view,card,bo
 let originalViewRender=En.prototype.render;
 En.prototype.render=function(){this.cardRefreshers=new Map;return originalViewRender.call(this)};
 En.prototype.refreshCards=function(targets){if(this.arrangeMode||!this.cardRefreshers)return 0;let wanted=targets==null?null:new Set(Array.isArray(targets)?targets:[targets]),count=0;for(let item of this.cardRefreshers.values())if(!wanted||wanted.has(item.id)||wanted.has(item.kind))try{item.refresh(),count++}catch(error){console.error(`Carrot Home: failed to refresh ${item.kind} card`,error)}return count};
+/* Incremental dashboard render. When the card list and the view chrome are
+ * unchanged, patch only the cards whose configuration changed instead of
+ * emptying the view and rebuilding every element. Set
+ * window.__carrotIncrementalRender=false to force the original behaviour. */
+let incPreviousRender=En.prototype.render;
+const incStyleKeys=new Set(["cards","pinnedCards","cardOpacity","cardBlur","cardRadius","cardBorderWidth","compact"]);
+function incChromeKey(settings){return JSON.stringify(settings,(key,value)=>incStyleKeys.has(key)?void 0:value)}
+function incCardsKey(view){let settings=view.plugin.settings;return Ta(settings).map(card=>card.id+"|"+card.kind).join(",")+"|"+(view.arrangeMode?"1":"0")+"|"+(view.hideHeaderInArrange?"1":"0")}
+function incPatchable(view){let area=view.plugin.topArea;return !!(view.__inc&&view.__inc.grid&&view.__inc.grid.isConnected&&!No(view.plugin.settings)&&(!area||area.mounts&&typeof area.mounts.values==="function"))}
+// The top-tools layer is mounted after every render and cleaned up when the
+// render root unloads; a patched render keeps the root, so drop this view's
+// layer first and let its own post-render hook mount a fresh one.
+function incResetOverlays(view){
+  let area=view.plugin.topArea;
+  if(!area||!area.mounts||typeof area.mounts.values!=="function")return;
+  for(let mount of Array.from(area.mounts))if(mount&&mount.root&&view.contentEl.contains(mount.root))mount.cleanup?.();
+}
+function incCapture(view,cardsKey,chromeKey){
+  let settings=view.plugin.settings,cards=Ta(settings),grid=view.contentEl.querySelector(".hearth-grid");
+  if(!grid||No(settings)){view.__inc=null;return}
+  let elements=Array.from(grid.querySelectorAll(":scope > .hearth-card"));
+  if(elements.length!==cards.length){view.__inc=null;return}
+  view.__inc={grid,cardsKey,chromeKey,entries:cards.map((card,index)=>({card,el:elements[index],sig:JSON.stringify(card),refresh:view.cardRefreshers?.get(card.id)?.refresh,classes:cm(card)}))};
+}
+function incGridStyle(view){
+  let settings=view.plugin.settings,grid=view.__inc.grid;
+  grid.style.setProperty("--card-opacity",String(Pd(settings)));
+  grid.style.setProperty("--hearth-card-radius",`${Od(settings)}px`);
+  grid.style.setProperty("--card-border-width",`${Sa(settings)}px`);
+  view.contentEl.classList.toggle("hearth-compact",!!settings.compact);
+}
+function incStyle(view,card,entry){
+  let settings=view.plugin.settings,el=entry.el,classes=cm(card);
+  el.classList.remove(...(entry.classes||[]));
+  classes.length&&el.classList.add(...classes);
+  el.classList.toggle("is-pinned",!!card.pinned);
+  el.classList.toggle("has-accent",!!card.accent);
+  let body=el.querySelector(":scope > .hearth-card-body");
+  body&&body.classList.toggle("has-bg",!!card.background);
+  if(card.accent)el.style.setProperty("--card-accent",card.accent);else el.style.removeProperty("--card-accent");
+  if(card.background)el.style.setProperty("--card-bg",card.background);else el.style.removeProperty("--card-bg");
+  if(card.cardOpacity!=null)el.style.setProperty("--card-opacity",String(card.cardOpacity));else el.style.removeProperty("--card-opacity");
+  if(card.cardBorderWidth!=null)el.style.setProperty("--card-border-width",`${Bd(settings,card)}px`);else el.style.removeProperty("--card-border-width");
+  let blur=classes.includes("is-seamless")?0:Rd(settings,card);
+  el.classList.toggle("has-blur",blur>0);
+  if(blur>0)el.dataset.blur=String(blur);else delete el.dataset.blur;
+  entry.classes=classes;
+  Wl(el,card);
+}
+function incTitle(card,entry){
+  let head=entry.el.querySelector(":scope > .hearth-card-head");
+  if(!head)return;
+  let title=card.title??"",node=head.querySelector(".hearth-card-title");
+  head.classList.toggle("is-untitled",!title.trim());
+  node&&node.textContent!==title&&(node.textContent=title);
+}
+function incPatch(view,cardsKey,chromeKey){
+  let settings=view.plugin.settings,cards=Ta(settings),state=view.__inc,pending=[];
+  for(let index=0;index<cards.length;index++){
+    let card=cards[index],entry=state.entries[index];
+    if(!entry||entry.card!==card||!entry.el.isConnected)return false;
+    if(JSON.stringify(card)!==entry.sig){if(!entry.refresh||un(card).mountExtras)return false;pending.push(index)}
+  }
+  incResetOverlays(view);
+  incGridStyle(view);
+  for(let index=0;index<cards.length;index++){
+    let card=cards[index],entry=state.entries[index];
+    entry.refresh&&pending.includes(index)&&entry.refresh();
+    incStyle(view,card,entry);incTitle(card,entry);entry.sig=JSON.stringify(card);
+  }
+  pending.length&&sa(state.grid);
+  state.cardsKey=cardsKey,state.chromeKey=chromeKey;
+  return true;
+}
+En.prototype.render=function(){
+  if(typeof window!=="undefined"&&window.__carrotIncrementalRender===false)return incPreviousRender.call(this);
+  if(typeof document!=="undefined"&&document.hidden){
+    this.__incDirty=true;
+    if(!this.__incVisibilityWatched){
+      this.__incVisibilityWatched=true;
+      let wake=()=>{if(!document.hidden&&this.__incDirty){this.__incDirty=false,this.render()}};
+      document.addEventListener("visibilitychange",wake);
+      typeof this.register=="function"&&this.register(()=>document.removeEventListener("visibilitychange",wake));
+    }
+    return;
+  }
+  let cardsKey=incCardsKey(this),chromeKey=incChromeKey(this.plugin.settings);
+  try{
+    if(incPatchable(this)&&this.__inc.cardsKey===cardsKey&&this.__inc.chromeKey===chromeKey&&incPatch(this,cardsKey,chromeKey))return;
+  }catch(error){console.warn("Carrot Home incremental render fell back to a full render",error)}
+  let result=incPreviousRender.call(this);
+  try{incCapture(this,cardsKey,chromeKey)}catch(error){this.__inc=null}
+  return result;
+};
 // Obsidian can finish restoring the workspace after a plugin was disabled.
 bs.prototype.whenHomeLayoutReady=function(callback){
   this.register(()=>{callback=null});
