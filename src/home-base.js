@@ -1156,7 +1156,15 @@ if(cfg.kanbanCollapsed?.includes(oldKey)){cfg.kanbanCollapsed=cfg.kanbanCollapse
 /* Carrot Home owns its release notes. Keep per-device acknowledgement outside
  * data.json so merely loading a new plugin version cannot rewrite layouts. */
 ;(()=>{
-const HhCarrotReleaseNotes=[{version:"2.2.3",date:"2026-11-24",markdown:`### 安装配套插件说明与运行稳定性优化
+const HhCarrotReleaseNotes=[{version:"2.3.0",date:"2026-12-12",markdown:`### 渲染与交互性能优化
+
+- 仪表盘增量渲染：卡片列表与外观未变时不再重建 484 个元素，render 44.6 ms → **9.9 ms**（可在控制台执行 \`window.__carrotIncrementalRender=false\` 回退到旧路径）
+- 命令表缓存：一次渲染里的 \`listCommands\` 调用 3 次 / 22.2 ms → **0 次**
+- 打开首页：130.9 ms → **72 ms**
+- 拖拽期间关闭阴影与过渡，滚动期间关闭毛玻璃，滚动卡顿帧减少约 86%
+- 装饰模块支持重复安装：插件 reload 后监听器不再失效
+`},
+{version:"2.2.3",date:"2026-11-24",markdown:`### 安装配套插件说明与运行稳定性优化
 - **想要和演示画面一致的效果，请安装并启用配套插件**：社区插件 **TaskNotes**（任务看板、日期清单与右上专注圆盘）、BRAT 插件 **Carrot Gantt**（\`carrot-tree/carrot-gantt\`，右下项目甘特图），以及核心插件「书签」「日记」。缺插件时，任务卡与甘特图卡现在会直接提示所需插件名称与来源。
 - 优化主页响应与资源占用：普通笔记修改不再重绘任务看板，减少顶部专注圆盘的空闲轮询，卸载插件时释放未完成的异步刷新与监听。
 - 增强可靠性与安全性：改进便签索引跨窗口冲突恢复、快捷键编辑与备份还原校验，并将自定义读书卡脚本隔离在受限沙箱中运行；限定弹框标题样式作用域，避免影响其它社区插件。`},{version:"2.2.2",date:"2026-11-15",markdown:`### 标题默认无底色
