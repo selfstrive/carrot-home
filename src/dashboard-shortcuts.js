@@ -6,7 +6,40 @@ function carrotDashboardShortcutsCore() {
     {id:'daily-note',label:'打开/创建今天的日记',icon:'calendar-days',commandId:'daily-notes',enabled:true},
     {id:'tasknotes-pomodoro',label:'打开 TaskNotes 番茄钟',icon:'timer',commandId:'tasknotes:open-pomodoro-view',enabled:true}
   ];
-  const commands = app => (app.commands?.listCommands?.() || []).filter(item => item && typeof item.id === 'string' && item.id);
+  /* listCommands() 很贵：用 app.commands.commands 的键数量与对象引用做廉价校验，命中后直接复用数组。 */
+  const COMMAND_TTL = 4000, AVAILABILITY_TTL = 2000, caches = new WeakMap();
+  const cacheFor = app => {
+    if (!app || typeof app !== 'object') return null;
+    let entry = caches.get(app);
+    if (!entry) { entry = {commands:null,availability:new Map()}; caches.set(app,entry); }
+    return entry;
+  };
+  const commandMapOf = app => app.commands && app.commands.commands && typeof app.commands.commands === 'object' ? app.commands.commands : null;
+  const commandMapSize = map => { let size = 0; for (const key in map) if (own(map,key)) size++; return size; };
+  const commands = app => {
+    if (!app || !app.commands || typeof app.commands.listCommands !== 'function') return [];
+    const map = commandMapOf(app), entry = cacheFor(app), now = Date.now(), cached = entry && entry.commands, size = map ? commandMapSize(map) : 0;
+    if (cached && map && cached.map === map && cached.size === size && now - cached.at < COMMAND_TTL) return cached.list;
+    const list = (app.commands.listCommands() || []).filter(item => item && typeof item.id === 'string' && item.id);
+    if (entry && map) entry.commands = {map,size,at:now,list,stamp:cached ? cached.stamp + 1 : 1};
+    return list;
+  };
+  /* 只在指令可用性判定里被读取的插件状态；放进缓存键，插件启停立即生效。 */
+  const pluginState = (app, target) => {
+    const matches = id => target === id || target.startsWith(`${id}:`);
+    const community = Object.keys(app.plugins?.manifests || {}).find(matches);
+    const builtin = Object.entries(app.internalPlugins?.plugins || {}).find(([id]) => matches(id));
+    return JSON.stringify([community || '',community ? app.plugins?.enabledPlugins?.has(community) === true : null,builtin ? builtin[0] : '',builtin ? builtin[1]?.enabled === true : null]);
+  };
+  function commandAvailable(app, action) {
+    if(!commands(app).some(item => item.id === action.target))return {available:false,reason:'命令未注册，请启用对应插件或选择其他命令'};
+    const matches=id=>action.target===id||action.target.startsWith(`${id}:`);
+    const community=Object.keys(app.plugins?.manifests||{}).find(matches);
+    if(community&&!app.plugins?.enabledPlugins?.has(community))return {available:false,reason:'对应社区插件未启用，请在设置中启用后再使用'};
+    const builtin=Object.entries(app.internalPlugins?.plugins||{}).find(([id])=>matches(id));
+    if(builtin&&builtin[1]?.enabled!==true)return {available:false,reason:'对应核心插件未启用，请在设置中启用后再使用'};
+    return {available:true};
+  }
   const iconFor = command => /daily|日记/i.test(`${command.id} ${command.name}`) ? 'calendar-days' : /timer|pomodoro|番茄/i.test(`${command.id} ${command.name}`) ? 'timer' : 'command';
   function normalize(value, index = 0) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`第 ${index + 1} 个快捷按钮格式不正确`);
@@ -46,13 +79,18 @@ function carrotDashboardShortcutsCore() {
   function availability(app, action) {
     if (action.error) return {available:false,reason:action.error};
     if (action.type === 'command') {
-      if(!commands(app).some(item => item.id === action.target))return {available:false,reason:'命令未注册，请启用对应插件或选择其他命令'};
-      const matches=id=>action.target===id||action.target.startsWith(`${id}:`);
-      const community=Object.keys(app.plugins?.manifests||{}).find(matches);
-      if(community&&!app.plugins?.enabledPlugins?.has(community))return {available:false,reason:'对应社区插件未启用，请在设置中启用后再使用'};
-      const builtin=Object.entries(app.internalPlugins?.plugins||{}).find(([id])=>matches(id));
-      if(builtin&&builtin[1]?.enabled!==true)return {available:false,reason:'对应核心插件未启用，请在设置中启用后再使用'};
-      return {available:true};
+      /* 记忆化整个判定结果：键含指令缓存代号与目标插件启停状态，插件变更立即重算，其余最多 2s 陈旧。结果对象视为只读。 */
+      const entry = cacheFor(app), now = Date.now();
+      let key;
+      if (entry && commandMapOf(app) && typeof app.commands.listCommands === 'function' && typeof action.target === 'string') {
+        commands(app);
+        key = `${action.target}|${entry.commands ? entry.commands.stamp : 0}|${pluginState(app,action.target)}`;
+        const hit = entry.availability.get(key);
+        if (hit && now - hit.at < AVAILABILITY_TTL) return hit.value;
+      }
+      const result = commandAvailable(app, action);
+      if (key !== undefined) entry.availability.set(key, {at:now,value:result});
+      return result;
     }
     if (action.type === 'file') {
       const file = app.vault?.getAbstractFileByPath?.(action.target);
